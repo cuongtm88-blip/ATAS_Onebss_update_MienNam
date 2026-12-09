@@ -13,6 +13,7 @@ from ats_onebss.browser import (
     _province_from_address,
     _project_details_from_api,
     _row_matches_ticket,
+    _set_grid_row_selection,
     _ticket_metadata_from_api,
 )
 from ats_onebss.models import ProjectRoute, ProjectRule, Ticket
@@ -54,6 +55,49 @@ def test_assignment_retry_escapes_only_an_open_task_menu():
         page = SimpleNamespace(locator=lambda _selector: Portal(), keyboard=keyboard)
         assert await _dismiss_task_menu_if_open(page)
         keyboard.press.assert_awaited_once_with("Escape")
+
+    asyncio.run(run())
+
+
+def test_grid_selection_waits_for_syncfusion_rerender_and_checkbox_state():
+    async def run():
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content(
+                    """<div id="grid"><div class="e-gridcontent"><table><tbody>
+                    <tr class="e-row"><td><input class="e-checkselect" type="checkbox"></td></tr>
+                    <tr class="e-row"><td><input class="e-checkselect" type="checkbox"></td></tr>
+                    <tr class="e-row"><td><input class="e-checkselect" type="checkbox"></td></tr>
+                    </tbody></table></div></div>
+                    <script>
+                      const grid = document.querySelector('#grid');
+                      const state = { selected: [] };
+                      grid.ej2_instances = [{
+                        clearRowSelection() { state.selected = []; },
+                        selectRows(indexes) {
+                          state.selected = indexes.slice();
+                          setTimeout(() => {
+                            const tbody = grid.querySelector('tbody');
+                            tbody.innerHTML = Array.from({length: 3}, (_, index) =>
+                              `<tr class="e-row"><td><input class="e-checkselect" type="checkbox" ${indexes.includes(index) ? 'checked' : ''}></td></tr>`
+                            ).join('');
+                          }, 150);
+                        },
+                        getSelectedRowIndexes() { return state.selected.slice(); }
+                      }];
+                    </script>"""
+                )
+                await _set_grid_row_selection(page.locator("#grid"), [1])
+                assert await page.locator("#grid input.e-checkselect:checked").count() == 1
+                assert await page.locator("#grid tr.e-row").nth(1).locator(
+                    "input.e-checkselect"
+                ).is_checked()
+            finally:
+                await browser.close()
 
     asyncio.run(run())
 

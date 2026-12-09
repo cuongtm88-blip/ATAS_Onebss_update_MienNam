@@ -21,7 +21,12 @@ from .attendance import (
     working_dates,
 )
 from .calendar_sync import HEADER as CALENDAR_HEADER, sync_calendar
-from .browser import BrowserSession, GoogleSheetClient, OneBSSClient
+from .browser import (
+    BrowserSession,
+    GoogleSheetClient,
+    OneBSSClient,
+    TicketDetailNotLoadedError,
+)
 from .config import Config, load_config
 from .credentials import load_credentials
 from .dashboard import DashboardClient
@@ -714,6 +719,7 @@ async def process_available(
     window_keys: set[str] = set()
     already_read: set[str] = set()
     skipped_all: list[tuple[object, str]] = []
+    detail_failures: dict[str, tuple[Ticket, str]] = {}
     window_number = 0
     while True:
         if read_size is not None:
@@ -728,9 +734,9 @@ async def process_available(
                 if not candidates:
                     write_skipped(
                         config.preview_csv.with_name("preview_skipped.csv"),
-                        skipped_all,
+                        [*skipped_all, *detail_failures.values()],
                     )
-                    return completed, len(skipped_all)
+                    return completed, len(skipped_all) + len(detail_failures)
                 window_keys = {ticket.key for ticket in candidates}
                 already_read.update(window_keys)
                 window_number += 1
@@ -741,6 +747,7 @@ async def process_available(
             window_tickets = [
                 ticket for ticket in _unique_tickets(snapshot)
                 if ticket.key in window_keys
+                and ticket.key not in detail_failures
             ]
         else:
             window_tickets = None
@@ -756,7 +763,10 @@ async def process_available(
         processed.intersection_update(visible_counts)
         write_preview(config.preview_csv, assignments)
         if read_size is None:
-            write_skipped(config.preview_csv.with_name("preview_skipped.csv"), skipped)
+            write_skipped(
+                config.preview_csv.with_name("preview_skipped.csv"),
+                [*skipped, *detail_failures.values()],
+            )
         elif skipped:
             skipped_all.extend(skipped)
             window_keys.difference_update(
@@ -785,10 +795,10 @@ async def process_available(
                 window_keys.clear()
                 write_skipped(
                     config.preview_csv.with_name("preview_skipped.csv"),
-                    skipped_all,
+                    [*skipped_all, *detail_failures.values()],
                 )
                 continue
-            return completed, len(skipped)
+            return completed, len(skipped) + len(detail_failures)
         assignees = assignments[0].assignees
         batch = [
             item for item in assignments if item.assignees == assignees
@@ -831,7 +841,32 @@ async def process_available(
         print(f"Giao {len(batch)} phiếu cho {', '.join(assignees)}{suffix}...")
         if dashboard.enabled:
             await dashboard.heartbeat("busy")
-        await onebss.assign(batch)
+        try:
+            await onebss.assign(batch)
+        except TicketDetailNotLoadedError as error:
+            # This preflight failure happens before the assignment popup can
+            # save anything. Keep the failed ticket visible for follow-up,
+            # discard staged rows, and continue with the rest of this window.
+            failed = batch[0]
+            ledger.discard_uncommitted(
+                [item.ledger_key or item.ticket.key for item in batch]
+            )
+            reason = f"Không thể giao phiếu: {error}"
+            detail_failures[failed.ticket.key] = (failed.ticket, reason)
+            window_keys.discard(failed.ticket.key)
+            print(
+                f"Đưa phiếu {failed.ticket.key} vào Phiếu chưa giao vì "
+                "OneBSS chưa nạp chi tiết; tiếp tục các phiếu khác."
+            )
+            write_skipped(
+                config.preview_csv.with_name("preview_skipped.csv"),
+                [
+                    *skipped_all,
+                    *([] if read_size is not None else skipped),
+                    *detail_failures.values(),
+                ],
+            )
+            continue
         for assignment in batch:
             ledger.mark(assignment, "onebss_saved")
             ledger.mark(assignment, "sms_clicked")

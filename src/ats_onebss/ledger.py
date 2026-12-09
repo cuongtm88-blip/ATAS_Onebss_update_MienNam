@@ -244,6 +244,19 @@ class Ledger:
             ).fetchall()
         return {row[0] for row in rows}
 
+    def discard_uncommitted(self, ledger_keys: list[str]) -> None:
+        """Remove staged assignments when OneBSS rejects preflight before saving."""
+        keys = tuple(dict.fromkeys(key for key in ledger_keys if key))
+        if not keys:
+            return
+        placeholders = ",".join("?" for _ in keys)
+        with self.connect() as db:
+            db.execute(
+                f"DELETE FROM assignments WHERE onebss_saved = 0 "
+                f"AND ticket_key IN ({placeholders})",
+                keys,
+            )
+
     def stage(self, assignment: Assignment) -> Assignment:
         share = assignment.points_per_person
         now = datetime.now(timezone.utc).isoformat()

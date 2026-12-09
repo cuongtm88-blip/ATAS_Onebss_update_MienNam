@@ -102,6 +102,53 @@ def test_grid_selection_waits_for_syncfusion_rerender_and_checkbox_state():
     asyncio.run(run())
 
 
+def test_detail_value_reads_renamed_fields_in_split_onebss_layout():
+    """Read exact form fields after OneBSS removes the legacy info-row markup."""
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            page = await browser.new_page(viewport={"width": 1200, "height": 700})
+            await page.set_content("""
+                <style>
+                  #frmGiaoViecVIP { width: 1000px; font: 16px Arial; }
+                  .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+                  .cell { display: flex; flex-direction: column; min-height: 58px; }
+                  .caption { height: 24px; }
+                  input { height: 28px; }
+                </style>
+                <div id="frmGiaoViecVIP">
+                  <div class="row">
+                    <div class="cell"><span class="caption">Mã GD bán *</span><input value="HCM-GH/00128612"></div>
+                    <div class="cell"><span class="caption">Tên khách hàng *</span><input value="Công ty thử nghiệm"></div>
+                    <div class="cell"><span class="caption">Tên thuê bao *</span><input value="Khách hàng OneBSS"></div>
+                  </div>
+                  <div class="row">
+                    <div class="cell"><span class="caption">Địa chỉ KH</span><input value="TP Hồ Chí Minh"></div>
+                    <div class="cell"><span class="caption">Mã thuê bao</span><input value="hcm_colo_00010170"></div>
+                    <div class="cell"><span class="caption">Loại hình</span><input value="Fiber"></div>
+                  </div>
+                </div>
+            """)
+            client = object.__new__(OneBSSClient)
+            client.page = page
+            try:
+                return (
+                    await client._detail_value("Mã GD bán"),
+                    await client._detail_value("Tên KH"),
+                    await client._detail_value("Tên TB"),
+                )
+            finally:
+                await browser.close()
+
+    assert asyncio.run(run()) == (
+        "HCM-GH/00128612",
+        "Công ty thử nghiệm",
+        "Khách hàng OneBSS",
+    )
+
+
 def test_ticket_detail_activation_retries_before_reporting_failure():
     class Cell:
         count = AsyncMock(return_value=1)

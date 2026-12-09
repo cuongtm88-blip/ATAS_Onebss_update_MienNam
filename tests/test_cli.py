@@ -1,5 +1,6 @@
 import asyncio
 from pathlib import Path
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -35,6 +36,77 @@ def test_unique_tickets_keeps_only_one_visible_duplicate_per_cycle():
     assert [ticket.key for ticket in cli._unique_tickets(tickets)] == [
         "GD1|TB1", "GD2|TB2",
     ]
+
+
+def test_process_available_skips_detail_failure_and_continues_window(
+    monkeypatch, tmp_path,
+):
+    tickets = [Ticket("GD1", "TB1", "Fiber"), Ticket("GD2", "TB2", "Fiber")]
+    assign_calls = []
+    discarded = []
+
+    class OneBSS:
+        def __init__(self):
+            self.tickets = list(tickets)
+
+        async def visible_tickets(self, *, refresh):
+            return list(self.tickets)
+
+        async def refresh_tickets(self):
+            pass
+
+        async def assign(self, assignments):
+            assign_calls.append([item.ticket.key for item in assignments])
+            if len(assign_calls) == 1:
+                raise cli.TicketDetailNotLoadedError("Mã GD bán chưa được đọc")
+            keys = {item.ticket.key for item in assignments}
+            self.tickets = [ticket for ticket in self.tickets if ticket.key not in keys]
+
+    class Ledger:
+        def stage(self, assignment):
+            return assignment
+
+        def mark(self, *_args):
+            pass
+
+        def manual_overrides(self):
+            return {}
+
+        def discard_uncommitted(self, keys):
+            discarded.append(keys)
+
+    async def fake_collect_plan(
+        _config, client, _ledger, *, completed_keys, ticket_snapshot=None,
+        visible_snapshot=None, **_kwargs,
+    ):
+        selected = ticket_snapshot
+        visible = visible_snapshot if visible_snapshot is not None else selected
+        assignments = [
+            cli.Assignment(ticket, ("Người A",), Decimal(1), 1)
+            for ticket in selected if ticket.key not in completed_keys
+        ]
+        return assignments, [], cli._ticket_counts(visible)
+
+    monkeypatch.setattr(cli, "collect_plan", fake_collect_plan)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "sync_pending", AsyncMock())
+    config = SimpleNamespace(
+        read_batch_size=20, batch_size=20, error_retry_seconds=1,
+        preview_csv=tmp_path / "preview_assignments.csv",
+        attendance_calendar_file=None,
+    )
+
+    completed, skipped = asyncio.run(cli.process_available(
+        config, OneBSS(), object(), Ledger(), SimpleNamespace(enabled=False), set(), {}, {},
+    ))
+
+    assert completed == 1
+    assert skipped == 1
+    assert assign_calls == [["GD1|TB1", "GD2|TB2"], ["GD2|TB2"]]
+    assert discarded == [["GD1|TB1", "GD2|TB2"]]
+    skipped_csv = (tmp_path / "preview_skipped.csv").read_text(encoding="utf-8-sig")
+    assert "GD1" in skipped_csv
+    assert "Mã GD bán chưa được đọc" in skipped_csv
 
 
 def test_api_outbox_uses_mapped_service_instead_of_unstable_rule_row(monkeypatch):

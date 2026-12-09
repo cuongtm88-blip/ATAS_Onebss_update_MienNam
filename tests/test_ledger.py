@@ -32,6 +32,25 @@ def test_identical_same_minute_rows_receive_distinct_sheet_ordinals(tmp_path):
     assert [row["sheet_ordinal"] for row in pending] == [1, 2]
 
 
+def test_discard_uncommitted_removes_only_assignments_not_saved_in_onebss(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    saved = ledger.stage(Assignment(
+        Ticket("GD1", "TB1", "Fiber"), ("An",), Decimal("17"), 3,
+    ))
+    failed = ledger.stage(Assignment(
+        Ticket("GD2", "TB2", "Fiber"), ("An",), Decimal("17"), 3,
+    ))
+    ledger.mark(saved, "onebss_saved")
+
+    ledger.discard_uncommitted([saved.ledger_key, failed.ledger_key])
+
+    with ledger.connect() as db:
+        rows = db.execute(
+            "SELECT ticket_key, onebss_saved FROM assignments ORDER BY ticket_key"
+        ).fetchall()
+    assert rows == [(saved.ledger_key, 1)]
+
+
 def test_sheet_existing_occurrence_is_appended_as_reassignment_but_not_scored(tmp_path):
     ledger = Ledger(tmp_path / "ledger.db")
     repeated = ledger.stage(

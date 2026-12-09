@@ -11,9 +11,9 @@ from ats_onebss.browser import (
     _dismiss_task_menu_if_open,
     _installation_type_from_api,
     _province_from_address,
+    _set_grid_row_selection,
     _project_details_from_api,
     _row_matches_ticket,
-    _set_grid_row_selection,
     _ticket_metadata_from_api,
 )
 from ats_onebss.models import ProjectRoute, ProjectRule, Ticket
@@ -98,6 +98,74 @@ def test_grid_selection_waits_for_syncfusion_rerender_and_checkbox_state():
                 ).is_checked()
             finally:
                 await browser.close()
+
+    asyncio.run(run())
+
+
+def test_ticket_detail_activation_retries_before_reporting_failure():
+    class Cell:
+        count = AsyncMock(return_value=1)
+        click = AsyncMock()
+
+    class Row:
+        def __init__(self):
+            self.cell = Cell()
+
+        def locator(self, _selector):
+            return SimpleNamespace(first=self.cell)
+
+        click = AsyncMock()
+
+    async def run():
+        client = object.__new__(OneBSSClient)
+        row = Row()
+        client.page = SimpleNamespace(
+            wait_for_function=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+        )
+        ticket = Ticket("HCM-GH/1", "hcm_colo_1", "Tên thuê bao")
+        client._ticket_row = AsyncMock(return_value=row)
+        client._wait_for_ticket_detail = AsyncMock(side_effect=[False, True])
+        client._detail_value = AsyncMock()
+
+        assert await client._activate_ticket_detail(ticket) is None
+        assert client._ticket_row.await_count == 2
+        assert client._wait_for_ticket_detail.await_count == 2
+        assert row.cell.click.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_ticket_detail_activation_reports_expected_and_actual_fields():
+    class Cell:
+        async def count(self):
+            return 1
+
+        click = AsyncMock()
+
+    class Row:
+        def locator(self, _selector):
+            return SimpleNamespace(first=Cell())
+
+    async def run():
+        client = object.__new__(OneBSSClient)
+        client.page = SimpleNamespace(
+            wait_for_function=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+        )
+        ticket = Ticket("HCM-GH/1", "hcm_colo_1", "Tên thuê bao")
+        client._ticket_row = AsyncMock(return_value=Row())
+        client._wait_for_ticket_detail = AsyncMock(return_value=False)
+        client._detail_value = AsyncMock(
+            side_effect=["OLD/8", "Tên cũ khác", "OLD/9", "Tên cũ"]
+        )
+
+        error = await client._activate_ticket_detail(ticket)
+        assert error is not None
+        assert "sau 2 lần kích hoạt" in error
+        assert "HCM-GH/1" in error
+        assert "OLD/9" in error
+        assert "Tên cũ" in error
 
     asyncio.run(run())
 

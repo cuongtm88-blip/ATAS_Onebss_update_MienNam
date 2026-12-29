@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from ats_onebss.browser import (
     GoogleSheetClient,
+    MissingSheetTabError,
     _sheet_assignment_index,
     _sheet_assignment_key,
     _sheet_name_for_timestamp,
@@ -18,6 +19,65 @@ from ats_onebss.browser import (
 )
 from ats_onebss.models import Assignment, Ticket
 from ats_onebss.rules import member_score_key
+
+
+class FakeSheetResponse:
+    def __init__(self, status=200, body=""):
+        self.status = status
+        self.ok = 200 <= status < 300
+        self.body = body
+
+    async def text(self):
+        return self.body
+
+
+def make_named_tab_client(response):
+    config = SimpleNamespace(
+        sheet_url="https://docs.google.com/spreadsheets/d/sheet-id/edit?gid=4",
+        sheet_name="Tháng 12/2026",
+    )
+    context = SimpleNamespace(
+        request=SimpleNamespace(get=AsyncMock(return_value=response)),
+    )
+    client = GoogleSheetClient(SimpleNamespace(config=config, context=context))
+    client.activate_sheet = AsyncMock(side_effect=AssertionError("UI tab activation"))
+    return client, context
+
+
+def test_export_rows_reads_hidden_month_tab_directly_by_name():
+    client, context = make_named_tab_client(
+        FakeSheetResponse(body='"Mã giao dịch","Dịch vụ"\r\n"GD1","Fiber"')
+    )
+
+    rows = asyncio.run(client.export_rows("Tháng 7/2026"))
+
+    assert rows == [["Mã giao dịch", "Dịch vụ"], ["GD1", "Fiber"]]
+    url = context.request.get.await_args.args[0]
+    assert "gviz/tq" in url
+    assert "sheet=Th%C3%A1ng%207%2F2026" in url
+    client.activate_sheet.assert_not_awaited()
+
+
+def test_export_rows_reads_current_month_without_changing_active_tab():
+    client, context = make_named_tab_client(FakeSheetResponse(body='"GD2"'))
+
+    assert asyncio.run(client.export_rows()) == [["GD2"]]
+
+    assert "sheet=Th%C3%A1ng%2012%2F2026" in context.request.get.await_args.args[0]
+    client.activate_sheet.assert_not_awaited()
+
+
+def test_export_rows_reports_missing_named_tab():
+    client, _context = make_named_tab_client(
+        FakeSheetResponse(status=400, body="Invalid sheet name")
+    )
+
+    try:
+        asyncio.run(client.export_rows("Tháng 1/2027"))
+    except MissingSheetTabError as error:
+        assert "Tháng 1/2027" in str(error)
+    else:
+        raise AssertionError("Missing tab was not reported")
 
 
 def test_sheet_address_matches_confirmed_cell_or_single_cell_range():

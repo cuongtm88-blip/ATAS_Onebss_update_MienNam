@@ -8,11 +8,9 @@ from ats_onebss.models import Member, ServiceRule, Ticket
 from ats_onebss.planner import plan_assignments
 from ats_onebss.rules import (
     SOUTH_PROJECT_GROUP_DVS,
-    RuleError,
     load_project_rules,
     load_rules,
     match_project_rule,
-    match_rule,
 )
 from ats_onebss.text import ticket_identity
 from ats_onebss import gui
@@ -187,11 +185,15 @@ def test_south_voice_brandname_khdn_overrides_sheet_owner_and_obeys_leave_fallba
     assert result[0].sheet_reassignment is True
 
 
-def test_south_voice_brandname_empty_vip_does_not_match_regular_route():
+def test_south_voice_brandname_empty_vip_uses_uyen_fallback():
     ticket = Ticket("GD", "TB", "Voice Brandname", service_type="Voice Brandname")
 
-    with pytest.raises(RuleError, match="Không tìm thấy quy tắc"):
-        match_rule(SOUTH_RULES, ticket, south_special_rules=True)
+    result = plan_assignments(
+        [ticket], SOUTH_RULES, south_special_rules=True,
+        planning_day="2026-11-16",
+    )
+
+    assert result[0].assignees == ("Nguyễn Tú Uyên",)
 
 
 def test_south_group_dv_different_services_at_same_address_share_owner():

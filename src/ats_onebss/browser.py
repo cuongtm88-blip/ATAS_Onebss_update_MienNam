@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from playwright.async_api import BrowserContext, Locator, Page, async_playwright
@@ -33,6 +33,10 @@ class BrowserProfileInUseError(RuntimeError):
 
 class OneBSSLoginError(RuntimeError):
     """OneBSS rejected or did not complete an automated login attempt."""
+
+
+class MissingSheetTabError(RuntimeError):
+    """A named Google Sheets tab selected for reading does not exist."""
 
 
 class BrowserSession:
@@ -2025,6 +2029,15 @@ class OneBSSClient:
 
     async def assign(self, assignments: list[Assignment]) -> None:
         """Assign a batch, reopening the popup once if its Vue state is broken."""
+        invalid = [
+            item.ticket.key for item in assignments
+            if len(item.assignees) != 1 or not item.assignees[0].strip()
+        ]
+        if invalid:
+            raise AssignmentPopupError(
+                "Đã chặn giao phiếu vì mỗi phiếu phải có đúng một nhân sự: "
+                + ", ".join(invalid[:5])
+            )
         for popup_attempt in range(2):
             try:
                 await self._assign_once(assignments)
@@ -2907,36 +2920,33 @@ class GoogleSheetClient:
             await page.wait_for_timeout(100)
 
     async def export_rows(self, sheet_name: str | None = None) -> list[list[str]]:
-        """Read the configured tab through Google's authenticated CSV view."""
+        """Read a tab by its title without activating its UI tab first."""
         assert self.session.context
-        page = self.page or await self.open()
         sheet_name = sheet_name or self.session.config.sheet_name
-        wanted = normalize(sheet_name)
-        active_name = page.locator(
-            ".docs-sheet-active-tab .docs-sheet-tab-name"
-        )
-        if (
-            not await active_name.count()
-            or normalize(await active_name.first.inner_text()) != wanted
-        ):
-            await self.activate_sheet(sheet_name)
-        parts = urlsplit(page.url)
-        gid = (
-            parse_qs(parts.query).get("gid", [""])[0]
-            or parse_qs(parts.fragment).get("gid", [""])[0]
-        )
-        if not gid:
-            raise RuntimeError(f"Không xác định được gid của tab {sheet_name}")
         sheet_id = self.session.config.sheet_url.split("/d/", 1)[1].split("/", 1)[0]
         url = (
-            f"https://docs.google.com/spreadsheets/d/{sheet_id}/export"
-            f"?format=csv&gid={gid}"
+            f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq"
+            f"?tqx=out:csv&sheet={quote(sheet_name, safe='')}"
             f"&_={time.time_ns()}"
         )
         response = await self.session.context.request.get(url)
         if not response.ok:
+            if response.status in (400, 404):
+                raise MissingSheetTabError(
+                    f"Không tìm thấy tab Google Sheet '{sheet_name}'. "
+                    "Kiểm tra chính xác tên tab tháng rồi chạy lại."
+                )
             raise RuntimeError(f"Không đọc được Google Sheet (HTTP {response.status})")
-        return list(csv.reader(io.StringIO(await response.text())))
+        text = await response.text()
+        lowered = text.casefold()
+        if any(marker in lowered for marker in (
+            "no such sheet", "sheet not found", "unknown sheet", "invalid sheet",
+        )):
+            raise MissingSheetTabError(
+                f"Không tìm thấy tab Google Sheet '{sheet_name}'. "
+                "Kiểm tra chính xác tên tab tháng rồi chạy lại."
+            )
+        return list(csv.reader(io.StringIO(text)))
 
     async def append_calendar_events(
         self, rows: list[list[str]], sheet_name: str,

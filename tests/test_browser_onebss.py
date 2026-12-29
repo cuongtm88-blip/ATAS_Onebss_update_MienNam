@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from ats_onebss.browser import (
+    AssignmentPopupError,
     BrowserProfileInUseError,
     BrowserSession,
     OneBSSClient,
@@ -16,7 +17,24 @@ from ats_onebss.browser import (
     _row_matches_ticket,
     _ticket_metadata_from_api,
 )
-from ats_onebss.models import ProjectRoute, ProjectRule, Ticket
+from ats_onebss.models import Assignment, ProjectRoute, ProjectRule, Ticket
+
+
+def test_assign_blocks_any_ticket_with_multiple_planned_assignees():
+    client = OneBSSClient(SimpleNamespace(config=SimpleNamespace()))
+    assignment = Assignment(
+        Ticket("GD1", "TB1", "Fiber"),
+        ("An", "Bình"),
+        10,
+        1,
+    )
+
+    try:
+        asyncio.run(client.assign([assignment]))
+    except AssignmentPopupError as error:
+        assert "GD1|TB1" in str(error)
+    else:
+        raise AssertionError("Multiple assignees were not blocked")
 
 
 def test_assignment_retry_does_not_escape_when_task_menu_is_closed():

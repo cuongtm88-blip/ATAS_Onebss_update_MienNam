@@ -98,7 +98,7 @@ from .ingest import INGEST_API_TOKEN_ENV
 
 
 APP_NAME = "ATS OneBSS"
-SOUTH_RULES_BUNDLE_VERSION = "south-rules-2026-12-09-0.9.91"
+SOUTH_RULES_BUNDLE_VERSION = "south-rules-2026-12-29-0.9.92_v4_cph"
 RESOURCE_FILES = (
     "regions.toml",
     "config.toml",

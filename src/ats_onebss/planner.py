@@ -8,6 +8,7 @@ from .rules import (
     canonical_member_name,
     eligible_members,
     is_south_voice_brandname_fixed_installation,
+    is_south_voice_brandname_default,
     is_south_voice_brandname_khdn,
     member_group,
     member_score_key,
@@ -141,6 +142,39 @@ def plan_assignments(
         last_pick[pick_key] = cursor
         return selected
 
+    def choose_single_assignee(
+        groups: dict[str, list[str]], rule: ServiceRule,
+    ) -> str:
+        """Choose one person across all eligible groups for this ticket."""
+        best_by_member: dict[str, tuple[str, str, Decimal]] = {}
+        for group, members in groups.items():
+            unique_members = list(dict.fromkeys(members))
+            if not unique_members:
+                continue
+            key = (
+                f"single-group:{group}",
+                tuple(normalize(name) for name in unique_members),
+            )
+            name = choose_member(unique_members, rule, key, group)
+            load = adjusted_load(name, rule, group)
+            normalized = normalize(name)
+            current = best_by_member.get(normalized)
+            if current is None or load < current[2]:
+                best_by_member[normalized] = (name, group, load)
+        if not best_by_member:
+            raise RuleError(
+                f"Quy tắc dòng {rule.row_number} không có nhân viên phù hợp"
+            )
+        lowest = min(item[2] for item in best_by_member.values())
+        tied = [item for item in best_by_member.values() if item[2] == lowest]
+        key = (
+            "single-assignee",
+            tuple(normalize(f"{group}:{name}") for name, group, _load in tied),
+        )
+        cursor = last_pick.get(key, -1) + 1
+        last_pick[key] = cursor
+        return tied[cursor % len(tied)][0]
+
     completed = completed_keys or set()
     result: list[Assignment] = []
     last_pick: dict[tuple[str, tuple[str, ...]], int] = {}
@@ -226,6 +260,7 @@ def plan_assignments(
             and (
                 is_south_voice_brandname_fixed_installation(ticket)
                 or is_south_voice_brandname_khdn(ticket)
+                or is_south_voice_brandname_default(ticket)
             )
         ):
             continue
@@ -279,12 +314,16 @@ def plan_assignments(
         fixed_brandname_khdn = (
             south_special_rules and is_south_voice_brandname_khdn(ticket)
         )
+        fixed_brandname_default = (
+            south_special_rules and is_south_voice_brandname_default(ticket)
+        )
         if (
             normalize(ticket.service_type or ticket.service)
             == normalize("Voice Brandname")
             and not ticket.vip_status
             and not fixed_brandname_suspend
             and not fixed_brandname_khdn
+            and not fixed_brandname_default
         ):
             continue
         try:
@@ -312,7 +351,10 @@ def plan_assignments(
             if any(normalize(assignee) in excluded for assignee in preferred):
                 continue
         voice_mode = (
-            "" if fixed_brandname_suspend or fixed_brandname_khdn
+            "" if (
+                fixed_brandname_suspend or fixed_brandname_khdn
+                or fixed_brandname_default
+            )
             else voice_brandname_mode(rule, ticket)
         )
         service_label = normalize(ticket.service_type or ticket.service)
@@ -340,10 +382,16 @@ def plan_assignments(
             sheet_reassignment = sheet_existing
         elif (
             fixed_sip_trunk or fixed_brandname_suspend
-            or fixed_brandname_khdn or fixed_sip_batch
+            or fixed_brandname_khdn or fixed_brandname_default or fixed_sip_batch
         ):
             fixed_name = ""
             if fixed_brandname_khdn:
+                fixed_name = (
+                    "Trần Thị Hải Yến"
+                    if normalize("Nguyễn Tú Uyên") in excluded
+                    else "Nguyễn Tú Uyên"
+                )
+            elif fixed_brandname_default:
                 fixed_name = (
                     "Trần Thị Hải Yến"
                     if normalize("Nguyễn Tú Uyên") in excluded
@@ -557,11 +605,11 @@ def plan_assignments(
                 pick_key = ("weighted", tuple(normalize(name) for name in candidates))
                 assignees.append(choose_member(candidates, rule, pick_key))
             else:
-                for group, members in groups.items():
-                    pick_key = (group, tuple(normalize(name) for name in members))
-                    assignees.append(
-                        choose_member(members, rule, pick_key, group)
-                    )
+                assignees.append(choose_single_assignee(groups, rule))
+        if len(assignees) != 1 or not assignees[0].strip():
+            raise RuleError(
+                f"Quy tắc dòng {rule.row_number} phải chọn đúng một nhân sự cho mỗi phiếu"
+            )
         assignment = Assignment(
             ticket, tuple(assignees),
             (rule.points * project_multiplier) if rule.count_points else Decimal(0), rule.row_number,

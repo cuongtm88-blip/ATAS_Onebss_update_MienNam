@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import ats_onebss.cli as cli
-from ats_onebss.models import Ticket
+from ats_onebss.models import Member, ServiceRule, Ticket
 
 
 def test_parser_accepts_multiple_excluded_members():
@@ -25,6 +25,71 @@ def test_parser_accepts_poll_interval_override():
         "--poll-interval-minutes", "7", "run", "--yes",
     ])
     assert args.poll_interval_minutes == 7
+
+
+@pytest.mark.parametrize(
+    ("vip_status", "excluded", "expected"),
+    [
+        ("", (), "Nguyễn Tú Uyên"),
+        ("Không rõ", (), "Nguyễn Tú Uyên"),
+        ("", ("Nguyễn Tú Uyên",), "Trần Thị Hải Yến"),
+        ("Không rõ", ("Nguyễn Tú Uyên",), "Trần Thị Hải Yến"),
+    ],
+)
+def test_collect_plan_routes_unreadable_or_unknown_voice_vip_to_uyen(
+    vip_status, excluded, expected, monkeypatch,
+):
+    rule = ServiceRule(
+        10, "Voice Brandname", Decimal("20"),
+        'Cột VIP xử lý = "Giam sat"',
+        (
+            Member("Nguyễn Tú Uyên", "Nhóm 1", "Chính"),
+            Member("Trần Thị Hải Yến", "Nhóm 1", "Chính"),
+        ),
+        "Voice Brandname GS",
+    )
+    ticket = Ticket(
+        "GD1", "TB1", "Voice Brandname", vip_status=vip_status,
+    )
+
+    class FakeLedger:
+        def manual_overrides(self):
+            return {}
+
+        def pending_project_routes(self):
+            return {}
+
+        def service_assignments(self, *_args):
+            return {}
+
+        def cohort_assignees(self):
+            return {}
+
+    class FakeClient:
+        async def enrich_ticket_details(self, tickets, _project_rules):
+            return tickets
+
+    monkeypatch.setattr(cli, "load_rules", lambda _path: [rule])
+    monkeypatch.setattr(cli, "load_project_rules", lambda _path: [])
+    config = SimpleNamespace(
+        rules_file=Path("rules.xlsx"),
+        project_rules_file=Path("projects.toml"),
+        south_special_rules=True,
+        use_backup_members=True,
+        excluded_members=excluded,
+        member_target_ratios={},
+        timezone="Asia/Ho_Chi_Minh",
+    )
+
+    assignments, skipped, _counts = asyncio.run(cli.collect_plan(
+        config, FakeClient(), FakeLedger(), refresh=False,
+        ticket_snapshot=[ticket], visible_snapshot=[ticket],
+        balance_scores={},
+    ))
+
+    assert not skipped
+    assert len(assignments) == 1
+    assert assignments[0].assignees == (expected,)
 
 
 def test_unique_tickets_keeps_only_one_visible_duplicate_per_cycle():
@@ -278,6 +343,55 @@ def test_watch_retries_failed_cycle_without_normal_interval(tmp_path, monkeypatc
     assert attempts == 2
     assert delays == [3]
     assert onebss.refreshes == 1
+
+
+def test_watch_stops_on_missing_sheet_tab_without_recovery_retry(tmp_path, monkeypatch):
+    config = SimpleNamespace(
+        database=tmp_path / "ledger.db",
+        rules_file=Path(__file__).parents[1] / "Giao_phieu_MN.xlsx",
+        attendance_calendar_file=None,
+        poll_interval_minutes=15,
+        error_retry_seconds=3,
+        timezone="Asia/Ho_Chi_Minh",
+        dashboard_enabled=False,
+    )
+    calls = []
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class FakeOneBSS:
+        async def session_is_logged_in(self):
+            return True
+
+        async def refresh_tickets(self):
+            calls.append("refresh")
+
+    onebss = FakeOneBSS()
+
+    async def fake_load_sheet_source(*_args):
+        raise cli.MissingSheetTabError("Không tìm thấy tab Google Sheet 'Tháng 1/2027'.")
+
+    async def fake_sleep(_seconds):
+        calls.append("sleep")
+
+    monkeypatch.setattr(cli, "BrowserSession", lambda _config: FakeSession())
+    monkeypatch.setattr(
+        cli, "open_clients", AsyncMock(return_value=(onebss, object()))
+    )
+    monkeypatch.setattr(cli, "monitor_onebss_session", AsyncMock())
+    monkeypatch.setattr(cli, "load_sheet_source", fake_load_sheet_source)
+    monkeypatch.setattr(cli, "notify_telegram_error", AsyncMock())
+    monkeypatch.setattr(cli.asyncio, "sleep", fake_sleep)
+
+    asyncio.run(cli.command_watch(config))
+
+    assert calls == []
+    cli.notify_telegram_error.assert_awaited_once()
 
 
 def test_automatic_login_stops_after_three_attempts(monkeypatch):

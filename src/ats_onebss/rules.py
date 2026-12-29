@@ -583,6 +583,19 @@ def is_south_voice_brandname_khdn(ticket: Ticket) -> bool:
     )
 
 
+def is_south_voice_brandname_default(ticket: Ticket) -> bool:
+    """Whether an otherwise-unmatched South Voice Brandname uses the Uyên route."""
+    if normalize(ticket.service_type or ticket.service) != normalize("Voice Brandname"):
+        return False
+    if (
+        is_south_voice_brandname_fixed_installation(ticket)
+        or is_south_voice_brandname_khdn(ticket)
+    ):
+        return False
+    vip = unaccent(ticket.vip_status)
+    return "giam sat" not in vip and "xu ly" not in vip
+
+
 def match_rule(
     rules: list[ServiceRule], ticket: Ticket, *, south_special_rules: bool = False,
 ) -> ServiceRule:
@@ -603,6 +616,17 @@ def match_rule(
     ):
         # The South fixed-installation exception is independent of VIP status;
         # use its configured supervision row for points and Sheet metadata.
+        matches = [
+            rule for rule in candidates
+            if "giam sat" in unaccent(rule.condition)
+        ][:1]
+    if (
+        not matches
+        and south_special_rules
+        and is_south_voice_brandname_default(ticket)
+    ):
+        # The supervision row supplies the Voice Brandname points and Sheet
+        # columns; the planner applies the fixed Uyên route separately.
         matches = [
             rule for rule in candidates
             if "giam sat" in unaccent(rule.condition)

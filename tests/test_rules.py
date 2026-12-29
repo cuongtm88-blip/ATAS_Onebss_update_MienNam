@@ -8,6 +8,7 @@ import pytest
 from ats_onebss.models import ProjectRoute, ProjectRule, Ticket
 from ats_onebss.models import Member, ServiceRule
 from ats_onebss.rules import (
+    is_south_voice_brandname_default,
     RuleError,
     canonical_member_name,
     eligible_members,
@@ -141,6 +142,31 @@ def test_voice_brandname_unknown_vip_is_rejected():
     ticket = Ticket("GD1", "TB1", "Voice Brandname", vip_status="")
     with pytest.raises(RuleError, match="không xác định được VIP xử lý"):
         eligible_members(rule, ticket, False)
+
+
+@pytest.mark.parametrize("vip_status", ["", "Chưa xác định"])
+def test_south_voice_brandname_default_covers_blank_and_unknown_vip(vip_status):
+    ticket = Ticket("GD1", "TB1", "Voice Brandname", vip_status=vip_status)
+    assert is_south_voice_brandname_default(ticket)
+
+
+@pytest.mark.parametrize("vip_status", ["Giam sat", "Xu ly"])
+def test_south_voice_brandname_default_does_not_override_recognized_vip(vip_status):
+    ticket = Ticket("GD1", "TB1", "Voice Brandname", vip_status=vip_status)
+    assert not is_south_voice_brandname_default(ticket)
+
+
+def test_south_voice_brandname_default_excludes_khdn_and_fixed_installation():
+    khdn = Ticket(
+        "GD1", "TB1", "Voice Brandname", vip_status="",
+        contract_management_province="KHDN",
+    )
+    fixed = Ticket(
+        "GD2", "TB2", "Voice Brandname", vip_status="",
+        installation_type="Khôi phục số thuê bao",
+    )
+    assert not is_south_voice_brandname_default(khdn)
+    assert not is_south_voice_brandname_default(fixed)
 
 
 def test_canonical_member_name_accepts_unique_vietnamese_tone_typo():

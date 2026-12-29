@@ -41,7 +41,7 @@ def test_dual_group_employee_is_balanced_against_current_service_group():
     assert assigned["SMS Brandname"] == ("Lê Đức Tuấn",)
 
 
-def test_balances_points_and_splits_between_groups():
+def test_multi_group_ticket_gets_one_employee_and_full_points():
     rule = ServiceRule(
         3,
         "Fiber",
@@ -55,9 +55,9 @@ def test_balances_points_and_splits_between_groups():
     )
     tickets = [Ticket(f"GD{i}", f"TB{i}", "Fiber", "Fiber") for i in range(2)]
     result = plan_assignments(tickets, [rule])
-    assert result[0].assignees == ("An", "Hoa")
-    assert result[1].assignees == ("Bình", "Hoa")
-    assert result[0].points_per_person == Decimal("5")
+    assert all(len(item.assignees) == 1 for item in result)
+    assert all(item.points_per_person == Decimal("10") for item in result)
+    assert {item.assignees[0] for item in result} <= {"An", "Bình", "Hoa"}
 
 
 def test_uses_existing_score_and_skips_completed():
@@ -524,6 +524,64 @@ def test_returned_voice_xu_ly_keeps_google_sheet_assignee():
     assert result[0].assignees == ("Nguyễn Thị Thu Trang",)
     assert result[0].sheet_existing is True
     assert result[0].sheet_reassignment is True
+
+
+def test_south_voice_brandname_with_blank_or_unknown_vip_goes_to_uyen():
+    for vip_status in ("", "Chưa xác định"):
+        ticket = Ticket(
+            f"GD-{vip_status or 'blank'}", "TB1", "Voice Brandname",
+            vip_status=vip_status,
+        )
+        result = plan_assignments(
+            [ticket], [_voice_rule()], south_special_rules=True,
+        )
+        assert result[0].assignees == ("Nguyễn Tú Uyên",)
+
+
+def test_south_voice_brandname_default_falls_back_to_hai_yen_when_uyen_is_absent():
+    base = _voice_rule()
+    rule = ServiceRule(
+        base.row_number, base.service, base.points, base.condition,
+        (*base.members,
+         Member("Nguyễn Tú Uyên", "Nhóm 1", "Chính"),
+         Member("Trần Thị Hải Yến", "Nhóm 1", "Chính")),
+    )
+    ticket = Ticket("GD1", "TB1", "Voice Brandname", vip_status="Không rõ")
+    result = plan_assignments(
+        [ticket], [rule], south_special_rules=True,
+        excluded_members=("Nguyễn Tú Uyên",),
+    )
+    assert result[0].assignees == ("Trần Thị Hải Yến",)
+
+
+def test_south_voice_brandname_khdn_uses_hai_yen_when_uyen_is_absent():
+    base = _voice_rule()
+    rule = ServiceRule(
+        base.row_number, base.service, base.points, base.condition,
+        (*base.members,
+         Member("Nguyễn Tú Uyên", "Nhóm 1", "Chính"),
+         Member("Trần Thị Hải Yến", "Nhóm 1", "Chính")),
+    )
+    ticket = Ticket(
+        "GD1", "TB1", "Voice Brandname", vip_status="Chưa xác định",
+        contract_management_province="KHDN",
+    )
+    result = plan_assignments(
+        [ticket], [rule], south_special_rules=True,
+        excluded_members=("Nguyễn Tú Uyên",),
+    )
+    assert result[0].assignees == ("Trần Thị Hải Yến",)
+
+
+def test_south_voice_brandname_fixed_installation_keeps_tuyet_nhung_route():
+    ticket = Ticket(
+        "GD1", "TB1", "Voice Brandname", vip_status="",
+        installation_type="Khôi phục số thuê bao",
+    )
+    result = plan_assignments(
+        [ticket], [_voice_rule()], south_special_rules=True,
+    )
+    assert result[0].assignees == ("Trần Thị Tuyết Nhung",)
 
 
 def test_returned_voice_giam_sat_from_le_duc_tuan_marks_reassignment():

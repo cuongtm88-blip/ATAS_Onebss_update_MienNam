@@ -24,6 +24,7 @@ from .calendar_sync import HEADER as CALENDAR_HEADER, sync_calendar
 from .browser import (
     BrowserSession,
     GoogleSheetClient,
+    MissingSheetTabError,
     OneBSSClient,
     TicketDetailNotLoadedError,
 )
@@ -39,6 +40,8 @@ from .rules import (
     canonical_member_name,
     eligible_members,
     is_south_voice_brandname_fixed_installation,
+    is_south_voice_brandname_default,
+    is_south_voice_brandname_khdn,
     load_project_rules,
     load_rules,
     load_score_member_names,
@@ -304,6 +307,21 @@ async def collect_plan(
                 manual_assignees[ticket.key] = canonical_assignee
                 valid.append(ticket)
                 continue
+            fixed_brandname_khdn = (
+                config.south_special_rules
+                and is_south_voice_brandname_khdn(ticket)
+            )
+            if fixed_brandname_khdn:
+                fixed_name = canonical_member_name(rules, "Nguyễn Tú Uyên")
+                if normalize(fixed_name) in excluded:
+                    fixed_name = canonical_member_name(rules, "Trần Thị Hải Yến")
+                if normalize(fixed_name) in excluded:
+                    raise RuleError(
+                        "Người nhận Voice Brandname KHDN (Nguyễn Tú Uyên/"
+                        "Trần Thị Hải Yến) đang nghỉ phép"
+                    )
+                valid.append(ticket)
+                continue
             fixed_brandname_suspend = (
                 config.south_special_rules
                 and is_south_voice_brandname_fixed_installation(ticket)
@@ -319,14 +337,21 @@ async def collect_plan(
                 valid.append(ticket)
                 continue
             if (
-                normalize(ticket.service_type or ticket.service)
-                == normalize("Voice Brandname")
-                and not ticket.vip_status
+                config.south_special_rules
+                and is_south_voice_brandname_default(ticket)
             ):
-                raise RuleError(
-                    "Không đọc được VIP xử lý cho phiếu Voice Brandname; "
-                    "giữ phiếu chưa giao và sẽ thử lại ở chu kỳ sau."
-                )
+                fixed_name = canonical_member_name(rules, "Nguyễn Tú Uyên")
+                if normalize(fixed_name) in excluded:
+                    fixed_name = canonical_member_name(
+                        rules, "Trần Thị Hải Yến"
+                    )
+                if normalize(fixed_name) in excluded:
+                    raise RuleError(
+                        "Người nhận Voice Brandname mặc định (Nguyễn Tú Uyên/"
+                        "Trần Thị Hải Yến) đang nghỉ phép"
+                    )
+                valid.append(ticket)
+                continue
             try:
                 current_rule = match_rule(
                     rules, ticket,
@@ -1242,6 +1267,14 @@ async def command_watch(config: Config) -> None:
                     asyncio.get_running_loop().time() + interval_seconds
                 )
               except Exception as error:
+                if isinstance(error, MissingSheetTabError):
+                    print(
+                        f"Chu kỳ dừng: {error} Không tự phục hồi vì tab không tồn tại."
+                    )
+                    await notify_telegram_error(
+                        telegram, "Đã dừng do thiếu tab Google Sheet", error
+                    )
+                    return
                 print(
                     f"Chu kỳ gặp lỗi: {error}. "
                     f"Sẽ phục hồi và thử lại sau {config.error_retry_seconds} giây."

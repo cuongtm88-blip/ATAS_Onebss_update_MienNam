@@ -191,22 +191,11 @@ def test_ticket_detail_activation_reports_expected_and_actual_fields():
 
 
 def test_project_details_wait_for_form_to_refresh_instead_of_using_previous_ticket():
-    class Cells:
-        async def evaluate_all(self, _script):
-            return [{
-                "text": "LCI-LD/00301693",
-                "label": "LCI-LD/00301693 column header Mã giao dịch bán",
-            }, {
-                "text": "inf0007d1",
-                "label": "inf0007d1 column header Mã thuê bao bán",
-            }]
-
     class Row:
         click = AsyncMock()
 
         def locator(self, selector):
-            assert selector == "td"
-            return Cells()
+            return SimpleNamespace(first=SimpleNamespace(count=AsyncMock(return_value=0)))
 
     async def run():
         client = OneBSSClient(SimpleNamespace())
@@ -472,19 +461,11 @@ def test_infers_missing_labor_province_from_explicit_address():
 
 
 def test_detail_enrichment_reads_subscriber_for_ticket_without_subscriber_id():
-    class Cells:
-        async def evaluate_all(self, _script):
-            return [{
-                "text": "00052711",
-                "label": "00052711 column header Mã giao dịch bán",
-            }]
-
     class Row:
         click = AsyncMock()
 
         def locator(self, selector):
-            assert selector == "td"
-            return Cells()
+            return SimpleNamespace(first=SimpleNamespace(count=AsyncMock(return_value=0)))
 
     client = OneBSSClient(SimpleNamespace())
     client.page = SimpleNamespace(
@@ -510,22 +491,11 @@ def test_detail_enrichment_reads_subscriber_for_ticket_without_subscriber_id():
 
 
 def test_detail_enrichment_validates_sale_subscriber_not_construction_code():
-    class Cells:
-        async def evaluate_all(self, _script):
-            return [{
-                "text": "VNP-KP/00001068",
-                "label": "VNP-KP/00001068 column header Mã giao dịch bán",
-            }, {
-                "text": "MN001008776",
-                "label": "MN001008776 column header Mã thuê bao bán",
-            }]
-
     class Row:
         click = AsyncMock()
 
         def locator(self, selector):
-            assert selector == "td"
-            return Cells()
+            return SimpleNamespace(first=SimpleNamespace(count=AsyncMock(return_value=0)))
 
     client = OneBSSClient(SimpleNamespace())
     client.page = SimpleNamespace(
@@ -573,22 +543,11 @@ def test_detail_enrichment_validates_sale_subscriber_not_construction_code():
 
 def test_detail_enrichment_verifies_note_qualified_project_from_form():
     """A non-empty grid customer must not bypass an HNTH form check."""
-    class Cells:
-        async def evaluate_all(self, _script):
-            return [{
-                "text": "VNP-LD/00078730",
-                "label": "VNP-LD/00078730 column header Mã giao dịch bán",
-            }, {
-                "text": "mwk00109h",
-                "label": "mwk00109h column header Mã thuê bao bán",
-            }]
-
     class Row:
         click = AsyncMock()
 
         def locator(self, selector):
-            assert selector == "td"
-            return Cells()
+            return SimpleNamespace(first=SimpleNamespace(count=AsyncMock(return_value=0)))
 
     client = OneBSSClient(SimpleNamespace())
     client.page = SimpleNamespace(
@@ -624,22 +583,11 @@ def test_detail_enrichment_verifies_note_qualified_project_from_form():
 
 
 def test_detail_enrichment_keeps_labor_province_as_project_fallback():
-    class Cells:
-        async def evaluate_all(self, _script):
-            return [{
-                "text": "VNP-TD/00097957",
-                "label": "VNP-TD/00097957 column header Mã giao dịch bán",
-            }, {
-                "text": "MW000020934",
-                "label": "MW000020934 column header Mã thuê bao bán",
-            }]
-
     class Row:
         click = AsyncMock()
 
         def locator(self, selector):
-            assert selector == "td"
-            return Cells()
+            return SimpleNamespace(first=SimpleNamespace(count=AsyncMock(return_value=0)))
 
     client = OneBSSClient(SimpleNamespace())
     client.page = SimpleNamespace(

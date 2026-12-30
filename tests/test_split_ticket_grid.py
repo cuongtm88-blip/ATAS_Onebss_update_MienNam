@@ -176,3 +176,51 @@ def test_assign_stops_before_employee_or_save_when_popup_returns_wrong_pair(monk
         action.assert_not_awaited()
 
     run_in_chromium(scenario)
+
+
+@pytest.mark.parametrize("duplicate_transaction", [False, True])
+def test_detail_form_without_sale_subscriber_field_requires_unique_identity(duplicate_transaction):
+    async def scenario(page, grid):
+        await page.evaluate("""duplicate => {
+            const form = document.createElement('div');
+            form.id = 'frmGiaoViecVIP';
+            document.body.append(form);
+            form.append(grid);
+            form.insertAdjacentHTML('beforeend', `
+                <div><label for="sale">Mã giao dịch bán *</label><input id="sale"></div>
+                <div><label for="subscriber">Tên thuê bao</label><input id="subscriber"></div>
+                <div><label for="customer">Tên khách hàng</label><input id="customer"></div>
+                <div><label for="construction">Mã TB thi công</label>
+                    <input id="construction" value="MÃ-THI-CÔNG"></div>
+            `);
+            document.querySelectorAll('#data tr').forEach((row, index) => {
+                const name = row.querySelector('[aria-label$="column header Tên thuê bao"]');
+                name.textContent = '';
+                const transaction = row.querySelector('[aria-label$="column header Mã giao dịch bán"]');
+                if (!duplicate && index !== 1) transaction.textContent = 'GD-' + index;
+                transaction.classList.add('e-rowcell');
+                row.onclick = () => {
+                    document.querySelector('#sale').value = transaction.textContent;
+                    document.querySelector('#subscriber').value = 'Thuê bao ' + index;
+                    document.querySelector('#customer').value = 'Khách hàng ' + index;
+                };
+            });
+        }""", duplicate_transaction)
+        client = onebss.OneBSSClient(SimpleNamespace())
+        client.page = page
+        client._main_grid = AsyncMock(return_value=grid)
+        ticket = Ticket("GD", "TB-1", "Fiber")
+        row = await client._ticket_row(ticket)
+        await row.click()
+        assert await client._detail_value("Mã TB bán") == ""
+        assert await client._wait_for_ticket_detail(ticket) is not duplicate_transaction
+        if not duplicate_transaction:
+            project = onebss.ProjectRule(
+                name="Dự án thử", contains="Khách hàng 1", match_fields=("customer_name",),
+                priority=1,
+            )
+            enriched, = await client.enrich_ticket_details([ticket], [project])
+            assert enriched.customer_name == "Khách hàng 1"
+            assert enriched.subscriber_name == "Thuê bao 1"
+
+    run_in_chromium(scenario)

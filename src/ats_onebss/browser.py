@@ -1698,7 +1698,9 @@ class OneBSSClient:
                             return element.innerText?.trim() || '';
                         return (element.value ?? element.innerText ?? element.textContent ?? '').trim();
                     };
-                    const allControls = Array.from(root.querySelectorAll(controls)).filter(visible);
+                    const inDetail = element => visible(element) &&
+                        !element.closest('.e-grid, .e-dlg-container, [role="dialog"]');
+                    const allControls = Array.from(root.querySelectorAll(controls)).filter(inDetail);
                     const controlScore = (caption, control) => {
                         const a = caption.getBoundingClientRect();
                         const b = control.getBoundingClientRect();
@@ -1708,7 +1710,7 @@ class OneBSSClient:
                         return verticalGap * 4 + horizontalGap + centerY * 2;
                     };
                     const candidates = Array.from(root.querySelectorAll('*')).filter(
-                        element => visible(element) && !element.querySelector(controls) && expected.has(clean(
+                        element => inDetail(element) && !element.querySelector(controls) && expected.has(clean(
                         element.getAttribute('aria-label') || element.innerText || element.textContent
                     ))).sort((left, right) => {
                         const depth = element => {
@@ -1721,7 +1723,7 @@ class OneBSSClient:
                     for (const caption of candidates) {
                         if (caption.htmlFor) {
                             const linked = root.ownerDocument.getElementById(caption.htmlFor);
-                            if (linked && root.contains(linked) && visible(linked)) return read(linked);
+                            if (linked && root.contains(linked) && inDetail(linked)) return read(linked);
                         }
                         let branch = caption;
                         for (let depth = 0; branch && depth < 4; depth++, branch = branch.parentElement) {
@@ -1736,9 +1738,9 @@ class OneBSSClient:
                             const adjacent = siblings.flatMap(node => [
                                 ...(node.matches?.(controls) ? [node] : []),
                                 ...Array.from(node.querySelectorAll?.(controls) || [])
-                            ]).filter(visible);
+                            ]).filter(inDetail);
                             if (adjacent.length === 1) return read(adjacent[0]);
-                            const local = Array.from(branch.querySelectorAll(controls)).filter(visible);
+                            const local = Array.from(branch.querySelectorAll(controls)).filter(inDetail);
                             if (local.length === 1) return read(local[0]);
                         }
                         // Some OneBSS layouts put all captions and controls in
@@ -1796,6 +1798,7 @@ class OneBSSClient:
         expected_transaction = normalize(ticket.transaction_id)
         expected_subscriber = normalize(ticket.subscriber_id)
         expected_subscriber_name = _normalize_detail_subscriber_name(ticket.subscriber_name)
+        unique_transaction = None
         deadline = asyncio.get_running_loop().time() + 8
         while asyncio.get_running_loop().time() < deadline:
             shown_transaction = normalize(await self._detail_value("Mã GD bán"))
@@ -1807,8 +1810,24 @@ class OneBSSClient:
                 subscriber_matches = shown_subscriber == expected_subscriber
             elif expected_subscriber_name:
                 subscriber_matches = shown_subscriber_name == expected_subscriber_name
+            elif not expected_subscriber:
+                subscriber_matches = not shown_subscriber
             else:
-                subscriber_matches = not expected_subscriber
+                # Like MB, use the sale transaction when the form has no sale
+                # subscriber code and the grid has no subscriber name. Require
+                # a unique transaction on the page so duplicate codes cannot
+                # cause us to use the wrong customer's form.
+                if unique_transaction is None and shown_transaction == expected_transaction:
+                    rows = await _ticket_grid_snapshot(await self._main_grid())
+                    matching_rows = [
+                        row for row in rows
+                        if normalize(row["fields"].get("mã giao dịch bán")) == expected_transaction
+                    ]
+                    unique_transaction = (
+                        len(matching_rows) == 1
+                        and tuple(matching_rows[0]["identity"] or ()) == _sale_pair(ticket)
+                    )
+                subscriber_matches = bool(unique_transaction)
             if shown_transaction == expected_transaction and subscriber_matches:
                 return True
             await self.page.wait_for_timeout(250)
@@ -1828,7 +1847,9 @@ class OneBSSClient:
                 timeout=8_000,
             )
             row = await self._ticket_row(ticket)
-            cell = row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+            cell = row.locator(
+                "td.e-rowcell:not(.e-gridchkbox):not(.column-check-selected)"
+            ).first
             if await cell.count():
                 await cell.click()
             else:
@@ -1945,10 +1966,10 @@ class OneBSSClient:
                 enriched.append(ticket)
                 continue
             cached = self._ticket_details.get(ticket.key)
+            detail_error = None
             if cached is None:
-                row = await self._ticket_row(ticket)
-                await row.click()
-                details_match = await self._wait_for_ticket_detail(ticket)
+                detail_error = await self._activate_ticket_detail(ticket)
+                details_match = detail_error is None
                 customer_name = ""
                 subscriber_name = ""
                 notes = ""
@@ -2006,7 +2027,7 @@ class OneBSSClient:
                     connection_address,
                     labor_province,
                 )
-                if not (requires_detail_project_verification and not details_match):
+                if details_match and (customer_name or not customer_rules):
                     self._ticket_details[ticket.key] = cached
             (
                 customer_name,
@@ -2016,9 +2037,13 @@ class OneBSSClient:
                 connection_address,
                 labor_province,
             ) = cached
+            raw = {key: value for key, value in ticket.raw.items() if key != "_ats_detail_error"}
+            if detail_error:
+                raw["_ats_detail_error"] = detail_error
             enriched.append(
                 replace(
                     ticket,
+                    raw=raw,
                     customer_name=customer_name,
                     subscriber_name=subscriber_name,
                     notes=notes,

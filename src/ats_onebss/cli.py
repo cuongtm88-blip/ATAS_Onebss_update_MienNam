@@ -370,6 +370,8 @@ async def collect_plan(
                     in south_project_group_keys
                 )
             )
+            if project_applies and ticket.raw.get("_ats_detail_error"):
+                raise RuleError(ticket.raw["_ats_detail_error"])
             if project_applies and customer_rules and not ticket.customer_name:
                 raise RuleError(
                     "Không đọc được Tên KH để kiểm tra phiếu dự án; "

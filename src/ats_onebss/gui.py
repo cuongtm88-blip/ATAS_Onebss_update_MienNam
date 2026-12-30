@@ -374,6 +374,15 @@ def read_skipped_csv(path: Path) -> tuple[list[str], list[list[str]]]:
     return rows[0], [row + [""] * (width - len(row)) for row in rows[1:]]
 
 
+def current_skipped_csv(path: Path) -> Path | None:
+    """Return the newest queue file, including a Windows lock fallback."""
+    candidates = [path, *path.parent.glob(f"{path.stem}.pending-*.csv")]
+    existing = [candidate for candidate in candidates if candidate.is_file()]
+    if not existing:
+        return None
+    return max(existing, key=lambda candidate: candidate.stat().st_mtime_ns)
+
+
 class TelegramSignals(QObject):
     completed = Signal(bool, str)
 
@@ -1467,8 +1476,9 @@ class ATSOneBSSWindow(QMainWindow):
             QMessageBox.warning(self, "Không mở được nhật ký", str(error))
 
     def _refresh_skipped_csv(self, force: bool = False) -> None:
-        path = self.skipped_csv_path
-        if path is None or not path.is_file():
+        base_path = self.skipped_csv_path
+        path = current_skipped_csv(base_path) if base_path is not None else None
+        if path is None:
             if force or self.skipped_table.rowCount():
                 self.skipped_table.clear()
                 self.skipped_table.setRowCount(0)
@@ -1607,9 +1617,13 @@ class ATSOneBSSWindow(QMainWindow):
         self.skipped_detail_text.setPlainText("\n\n".join(details))
 
     def _open_skipped_csv(self) -> None:
-        if self.skipped_csv_path and self.skipped_csv_path.is_file():
+        path = (
+            current_skipped_csv(self.skipped_csv_path)
+            if self.skipped_csv_path is not None else None
+        )
+        if path is not None:
             QDesktopServices.openUrl(
-                QUrl.fromLocalFile(str(self.skipped_csv_path))
+                QUrl.fromLocalFile(str(path))
             )
 
     def _load_telegram_settings(self, region: Region) -> None:

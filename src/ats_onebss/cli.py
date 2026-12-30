@@ -192,8 +192,22 @@ def write_preview(path: Path, assignments: list[Assignment]) -> None:
 
 
 def write_skipped(path: Path, skipped: list[tuple[object, str]]) -> None:
-    with path.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.writer(handle)
+    def write_file(destination: Path) -> None:
+        temporary = destination.with_name(
+            f".{destination.name}.{os.getpid()}.tmp"
+        )
+        try:
+            with temporary.open("w", newline="", encoding="utf-8-sig") as handle:
+                writer = csv.writer(handle)
+                write_rows(writer)
+            os.replace(temporary, destination)
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
+    def write_rows(writer) -> None:
         writer.writerow([
             "Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Loại HĐ",
             "Tên thuê bao", "Tên KH", "Địa chỉ LĐ", "Địa chỉ KN", "Tỉnh LĐ",
@@ -212,6 +226,26 @@ def write_skipped(path: Path, skipped: list[tuple[object, str]]) -> None:
                 ticket.labor_province,
                 reason,
             ])
+
+    try:
+        write_file(path)
+    except PermissionError:
+        # Excel or another process can hold the previous CSV open on Windows.
+        # Preserve the fresh queue under a unique name and let the GUI prefer it.
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        fallback = path.with_name(f"{path.stem}.pending-{stamp}.csv")
+        write_file(fallback)
+        print(
+            f"Không thể ghi đè {path.name} do file đang bị khóa; "
+            f"đã cập nhật danh sách mới tại {fallback.name}."
+        )
+        return
+
+    for stale in path.parent.glob(f"{path.stem}.pending-*.csv"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
 
 async def collect_plan(

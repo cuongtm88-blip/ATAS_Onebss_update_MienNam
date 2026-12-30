@@ -289,6 +289,9 @@ async def collect_plan(
     customer_rules = any(
         "customer_name" in project.match_fields for project in project_rules
     )
+    subscriber_rules = any(
+        "subscriber_name" in project.match_fields for project in project_rules
+    )
     south_project_group_keys = {
         normalize(unaccent(group_dv)) for group_dv in SOUTH_PROJECT_GROUP_DVS
     }
@@ -370,6 +373,11 @@ async def collect_plan(
             if project_applies and customer_rules and not ticket.customer_name:
                 raise RuleError(
                     "Không đọc được Tên KH để kiểm tra phiếu dự án; "
+                    "giữ phiếu chưa giao và sẽ thử đọc lại ở chu kỳ sau."
+                )
+            if project_applies and subscriber_rules and not ticket.subscriber_name:
+                raise RuleError(
+                    "Không đọc được Tên thuê bao để kiểm tra phiếu dự án; "
                     "giữ phiếu chưa giao và sẽ thử đọc lại ở chu kỳ sau."
                 )
             prior_assignees = sheet_assignees.get(

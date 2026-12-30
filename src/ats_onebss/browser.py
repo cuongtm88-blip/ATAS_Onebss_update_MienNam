@@ -579,40 +579,8 @@ def _province_from_address(address: str) -> str:
     return ""
 
 
-async def _row_matches_ticket(row: Locator, ticket: Ticket) -> bool:
-    """Validate the selected row using the complete sale-ticket identity."""
-    transaction_id = normalize(ticket.transaction_id)
-    subscriber_id = normalize(ticket.subscriber_id)
-    if not transaction_id:
-        return False
-    cells = await row.locator("td").evaluate_all(
-        """cells => cells.map(cell => ({
-            text: cell.innerText,
-            label: cell.getAttribute('aria-label') || ''
-        }))"""
-    )
-    transaction_cells = [
-        cell for cell in cells
-        if "mã giao dịch bán" in normalize(cell.get("label", ""))
-    ]
-    subscriber_cells = [
-        cell for cell in cells
-        if "mã thuê bao bán" in normalize(cell.get("label", ""))
-    ]
-    # Syncfusion exposes the actual column name in aria-label. Do not fall
-    # back to searching arbitrary cells: a matching value in another column
-    # is not proof that this is the requested sale row.
-    if not transaction_cells or (subscriber_id and not subscriber_cells):
-        return False
-    transaction_matches = any(
-        normalize(cell.get("text", "")) == transaction_id
-        for cell in transaction_cells
-    )
-    subscriber_matches = not subscriber_id or any(
-        normalize(cell.get("text", "")) == subscriber_id
-        for cell in subscriber_cells
-    )
-    return transaction_matches and subscriber_matches
+def _normalize_detail_subscriber_name(value: str) -> str:
+    return re.sub(r"(?<=\S) ?đ/c:", " đ/c:", normalize(value))
 
 
 async def _visible(locator: Locator, timeout_ms: int = 30_000) -> Locator:
@@ -700,67 +668,155 @@ async def _wait_for_assignment_ui_stable(page: Page, timeout_ms: int = 30_000) -
     await _visible_assignment_dialog(page, timeout_ms)
 
 
-async def _set_grid_row_selection(grid: Locator, row_indexes: list[int]) -> None:
-    """Set EJ2 Grid selection through its API and verify model plus rendered UI."""
-    expected = sorted(set(row_indexes))
-    await grid.evaluate(
-        """(element, indexes) => {
-            const instance = (element.ej2_instances || []).find(item =>
-                typeof item.clearRowSelection === 'function' &&
-                typeof item.selectRows === 'function' &&
-                typeof item.getSelectedRowIndexes === 'function'
-            );
-            if (!instance) throw new Error('Syncfusion Grid selection API is unavailable');
-            instance.clearRowSelection();
-            if (indexes.length) instance.selectRows(indexes);
-        }""",
-        expected,
+# Resolve physical rows and checkbox controls together. Frozen columns have
+# their own tbody, and OneBSS can replace either tbody after a click.
+_TICKET_GRID_ROWS = r"""grid => {
+    const visible = node => node.getClientRects().length > 0 &&
+        getComputedStyle(node).visibility !== 'hidden';
+    const clean = value => value.normalize('NFC').replace(/\s+/g, ' ')
+        .trim().toLocaleLowerCase('vi-VN');
+    const physical = Array.from(grid.querySelectorAll('.e-gridcontent tr.e-row'));
+    const rows = physical.filter(row => row.closest('.e-grid') === grid && visible(row));
+    // A standalone grid in a popup or test may not carry the .e-grid class.
+    const visibleRows = grid.matches('.e-grid') ? rows : physical.filter(visible);
+    const bodies = Array.from(new Set(visibleRows.map(row => row.parentElement)));
+    const parts = bodies.map(body => visibleRows.filter(row => row.parentElement === body));
+    const indexes = field => parts.map(part => part.map(row => row.getAttribute(field)));
+    const consistent = lists => lists.every(list =>
+        list.every(key => key !== null && key !== '') &&
+        new Set(list).size === list.length);
+    const rowIndexes = indexes('data-rowindex');
+    const ariaIndexes = indexes('aria-rowindex');
+    const keys = consistent(rowIndexes) ? rowIndexes
+        : consistent(ariaIndexes) ? ariaIndexes : null;
+    if (parts.length > 1 && !keys && parts.some(part => part.length !== parts[0].length))
+        throw Error('Không ghép được các phần của bảng phiếu OneBSS');
+    const headers = Array.from(grid.querySelectorAll('.e-gridheader .e-headertext'),
+        node => clean(node.innerText));
+    const grouped = new Map();
+    parts.forEach((part, body) => part.forEach((row, ordinal) => {
+        const key = keys ? keys[body][ordinal] : String(ordinal);
+        if (!grouped.has(key))
+            grouped.set(key, {fields: {}, element: -1, boxes: []});
+        const entry = grouped.get(key);
+        const cells = Array.from(row.cells);
+        const labels = cells.map(cell => clean(cell.getAttribute('aria-label') || '')
+            .split('column header ').at(1) || '');
+        const offset = cells.length - headers.length;
+        const positional = parts.length === 1 && !labels.some(Boolean) &&
+            headers.length && (offset === 0 || offset === 1);
+        cells.forEach((cell, i) => {
+            const label = labels[i] || (positional ? headers[i - offset] : '');
+            if (!label) return;
+            const value = cell.innerText.trim();
+            if (entry.fields[label] && value && entry.fields[label] !== value)
+                throw Error('Nhãn cột phiếu OneBSS có dữ liệu mâu thuẫn: ' + label);
+            entry.fields[label] ||= value;
+            if (label === 'mã giao dịch bán' || label === 'mã giao dịch')
+                entry.element = physical.indexOf(row);
+        });
+        const host = row.querySelector('td.column-check-selected > span');
+        const shadow = host?.shadowRoot?.querySelector('input[type=checkbox]');
+        const input = shadow || row.querySelector(
+            'td.column-check-selected input[type=checkbox], td.e-gridchkbox input[type=checkbox], input.e-checkselect'
+        );
+        const control = row.querySelector('td.e-gridchkbox [role=checkbox], td.column-check-selected [role=checkbox]');
+        if (input || control) {
+            const target = shadow || row.querySelector('td.e-gridchkbox .e-frame') ||
+                input?.labels?.[0] || control || input;
+            const aria = (shadow || control || input).getAttribute('aria-checked');
+            entry.boxes.push({
+                target, checked: aria === 'true' || (aria !== 'false' && !!input?.checked)
+            });
+        }
+    }));
+    return Array.from(grouped.values(), entry => {
+        const transaction = entry.fields['mã giao dịch bán'] ?? entry.fields['mã giao dịch'];
+        const subscriber = entry.fields['mã thuê bao bán'] ?? entry.fields['mã thuê bao'];
+        return {
+            ...entry, identity: transaction && subscriber !== undefined
+                ? [clean(transaction), clean(subscriber)] : null
+        };
+    });
+}"""
+
+
+def _sale_pair(ticket: Ticket) -> tuple[str, str]:
+    return normalize(ticket.transaction_id), normalize(ticket.subscriber_id)
+
+
+async def _ticket_grid_snapshot(grid: Locator) -> list[dict]:
+    return await grid.evaluate(
+        "grid => (ROWS)(grid).map(({boxes, ...row}) => "
+        "({...row, checked: boxes.length === 1 ? boxes[0].checked : null}))"
+        .replace("ROWS", _TICKET_GRID_ROWS)
     )
 
-    deadline = asyncio.get_running_loop().time() + 5
-    state = None
-    while asyncio.get_running_loop().time() < deadline:
-        try:
-            state = await grid.evaluate(
-                """element => {
-                    const instance = (element.ej2_instances || []).find(item =>
-                        typeof item.getSelectedRowIndexes === 'function'
-                    );
-                    if (!instance) return null;
-                    const selected = instance.getSelectedRowIndexes().slice().sort((a, b) => a - b);
-                    const checked = Array.from(
-                        element.querySelectorAll('.e-gridcontent tr.e-row')
-                    ).flatMap((row, index) => {
-                        const input = row.querySelector('input.e-checkselect');
-                        return input && input.checked ? [index] : [];
-                    });
-                    return {selected, checked};
-                }"""
+
+async def _set_grid_row_selection(grid: Locator, tickets: list[Ticket]) -> None:
+    expected = {_sale_pair(ticket) for ticket in tickets}
+    if len(expected) != len(tickets):
+        raise AssignmentPopupError("Lô dự kiến chứa phiếu trùng mã giao dịch và mã thuê bao")
+    clicked = set()
+    while True:
+        await grid.page.locator(".overlay-common.show:visible").first.wait_for(
+            state="hidden", timeout=8_000
+        )
+        snapshot = await _ticket_grid_snapshot(grid)
+        states = {}
+        for row in snapshot:
+            identity = tuple(row["identity"]) if row["identity"] is not None else None
+            if identity is None or row["checked"] is None or identity in states:
+                raise AssignmentPopupError("Không xác định được checkbox tương ứng của các phiếu OneBSS")
+            states[identity] = row["checked"]
+        if not expected.issubset(states):
+            raise AssignmentPopupError(f"Không còn thấy phiếu cần giao: {sorted(expected - states.keys())}")
+        checked = {identity for identity, selected in states.items() if selected}
+        if checked == expected:
+            return
+        identity = min((checked - expected) or (expected - checked))
+        desired = identity in expected
+        if (identity, desired) in clicked:
+            raise AssignmentPopupError(
+                f"Checkbox OneBSS chưa khớp lô: cần {sorted(expected)}, đang chọn {sorted(checked)}"
             )
-            if state and state["selected"] == expected and state["checked"] == expected:
-                return
-        except Exception:
-            # Syncfusion can replace grid rows while applying a selection.
-            pass
-        await asyncio.sleep(0.1)
+        handle = await grid.evaluate_handle(
+            """(grid, {identity, desired}) => {
+                const matches = (ROWS)(grid).filter(row =>
+                    row.identity?.[0] === identity[0] && row.identity?.[1] === identity[1]);
+                if (matches.length !== 1 || matches[0].boxes.length !== 1) return null;
+                const box = matches[0].boxes[0];
+                return box.checked !== desired ? box.target : null;
+            }""".replace("ROWS", _TICKET_GRID_ROWS),
+            {"identity": identity, "desired": desired},
+        )
+        try:
+            target = handle.as_element()
+            if target is None:
+                raise AssignmentPopupError(f"Checkbox của phiếu {identity} đã đổi trước khi bấm")
+            await target.click(timeout=5_000)
+            clicked.add((identity, desired))
+        finally:
+            await handle.dispose()
+        await grid.page.wait_for_timeout(250)
 
-    raise RuntimeError(
-        "OneBSS không cập nhật lựa chọn dòng "
-        f"(mong muốn: {expected}, thực tế: {state or 'không đọc được trạng thái'})"
-    )
 
-
-async def _visible_grid_row_index(row: Locator) -> int:
-    """Return a row's zero-based index in the current EJ2 Grid page."""
-    index = await row.evaluate(
-        """row => {
-            const content = row.closest('.e-gridcontent');
-            return content ? Array.from(content.querySelectorAll('tr.e-row')).indexOf(row) : -1;
-        }"""
-    )
-    if index < 0:
-        raise RuntimeError("Không xác định được vị trí dòng phiếu trên lưới OneBSS")
-    return index
+async def _verify_popup_tickets(dialog: Locator, tickets: list[Ticket]) -> None:
+    expected = sorted(_sale_pair(ticket) for ticket in tickets)
+    grids = dialog.locator(".e-grid:visible")
+    candidates = []
+    for index in range(await grids.count()):
+        rows = await _ticket_grid_snapshot(grids.nth(index))
+        if rows and any(row["identity"] is not None for row in rows):
+            candidates.append(rows)
+    actual = [
+        tuple(row["identity"]) if row["identity"] is not None else ("", "")
+        for rows in candidates for row in rows
+    ]
+    if len(candidates) != 1 or sorted(actual) != expected:
+        raise AssignmentPopupError(
+            f"Danh sách phiếu trong popup không khớp lô dự kiến: cần {expected}, đọc được {actual}"
+        )
 
 
 async def _row_with_normalized_text(rows: Locator, wanted: str, timeout_ms: int) -> Locator:
@@ -1519,8 +1575,6 @@ class OneBSSClient:
                 pass
             await self.ensure_main_grid_page_size(self._page_size)
             grid = await self._main_grid()
-        headers = [normalize(text) for text in await grid.locator(".e-gridheader .e-headertext").all_inner_texts()]
-        rows = grid.locator(".e-gridcontent tr.e-row")
         result: list[Ticket] = []
         aliases = {
             "transaction_id": {"mã giao dịch bán"},
@@ -1537,35 +1591,13 @@ class OneBSSClient:
             "labor_province": {"tỉnh lđ", "tỉnh lao động"},
             "contract_management_province": {"tỉnh quản lý hđ", "tỉnh quản lý hợp đồng"},
         }
-        for row_index in range(await rows.count()):
-            cell_data = await rows.nth(row_index).locator("td").evaluate_all(
-                """cells => cells.map(cell => ({
-                    text: cell.innerText,
-                    label: cell.getAttribute('aria-label') || ''
-                }))"""
-            )
-            cells = [cell["text"] for cell in cell_data]
-            # Syncfusion adds a leading checkbox cell that has no .e-headertext.
-            offset = 1 if len(cells) == len(headers) + 1 else 0
-            record: dict[str, str] = {}
-            raw: dict[str, str] = {}
-            for index, value in enumerate(cells):
-                header_index = index - offset
-                header = ""
-                aria_header = normalize(cell_data[index]["label"])
-                # Syncfusion exposes the real column name in aria-label even
-                # when horizontal virtualization splits or hides that column.
-                for names in aliases.values():
-                    match = next((name for name in names if name in aria_header), None)
-                    if match:
-                        header = match
-                        break
-                if not header and 0 <= header_index < len(headers):
-                    header = headers[header_index]
-                raw[header] = value.strip()
-                for key, names in aliases.items():
-                    if header in names:
-                        record[key] = value.strip()
+        rows = await _ticket_grid_snapshot(grid)
+        for row in sorted(rows, key=lambda item: item["element"]):
+            raw = row["fields"]
+            record = {
+                key: next((value for header, value in raw.items() if header in names), "")
+                for key, names in aliases.items()
+            }
             # Survey/work-order tickets may legitimately have no subscriber
             # code. The transaction id is sufficient to identify them.
             if record.get("transaction_id"):
@@ -1605,11 +1637,13 @@ class OneBSSClient:
     async def _ticket_row(self, ticket: Ticket) -> Locator:
         grid = await self._main_grid()
         rows = grid.locator(".e-gridcontent tr.e-row")
-        for index in range(await rows.count()):
-            row = rows.nth(index)
-            if await _row_matches_ticket(row, ticket):
-                return row
-        raise RuntimeError(f"Không còn thấy phiếu {ticket.key} trên trang")
+        matches = [
+            row["element"] for row in await _ticket_grid_snapshot(grid)
+            if tuple(row["identity"] or ()) == _sale_pair(ticket)
+        ]
+        if len(matches) != 1 or matches[0] < 0:
+            raise RuntimeError(f"Không xác định được duy nhất dòng phiếu {ticket.key} trên trang")
+        return rows.nth(matches[0])
 
     async def _detail_value(self, label: str) -> str:
         """Read an exact field from OneBSS's selected-ticket detail form.
@@ -1623,6 +1657,8 @@ class OneBSSClient:
         aliases = {
             "tên kh": {"tên kh", "tên khách hàng"},
             "tên tb": {"tên tb", "tên thuê bao"},
+            "mã gd bán": {"mã gd bán", "mã giao dịch bán"},
+            "mã tb bán": {"mã tb bán", "mã thuê bao bán"},
         }
         accepted_labels = aliases.get(normalize(label), {normalize(label)})
         rows = self.page.locator("#frmGiaoViecVIP .info-row")
@@ -1758,18 +1794,22 @@ class OneBSSClient:
             return False
 
         expected_transaction = normalize(ticket.transaction_id)
-        expected_subscriber_name = normalize(ticket.subscriber_name)
+        expected_subscriber = normalize(ticket.subscriber_id)
+        expected_subscriber_name = _normalize_detail_subscriber_name(ticket.subscriber_name)
         deadline = asyncio.get_running_loop().time() + 8
         while asyncio.get_running_loop().time() < deadline:
             shown_transaction = normalize(await self._detail_value("Mã GD bán"))
-            shown_subscriber_name = normalize(await self._detail_value("Tên TB"))
-            if (
-                shown_transaction == expected_transaction
-                and (
-                    not expected_subscriber_name
-                    or shown_subscriber_name == expected_subscriber_name
-                )
-            ):
+            shown_subscriber_name = _normalize_detail_subscriber_name(
+                await self._detail_value("Tên TB")
+            )
+            shown_subscriber = normalize(await self._detail_value("Mã TB bán"))
+            if expected_subscriber and shown_subscriber:
+                subscriber_matches = shown_subscriber == expected_subscriber
+            elif expected_subscriber_name:
+                subscriber_matches = shown_subscriber_name == expected_subscriber_name
+            else:
+                subscriber_matches = not expected_subscriber
+            if shown_transaction == expected_transaction and subscriber_matches:
                 return True
             await self.page.wait_for_timeout(250)
         return False
@@ -1902,23 +1942,13 @@ class OneBSSClient:
                 and not needs_address
                 and not needs_notes
             ):
-                # On this OneBSS screen Tên thuê bao is the grid rendering of
-                # the detail field Tên KH. Avoid reopening every unrelated row.
-                enriched.append(ticket if ticket.customer_name else replace(
-                    ticket, customer_name=ticket.subscriber_name
-                ))
+                enriched.append(ticket)
                 continue
             cached = self._ticket_details.get(ticket.key)
             if cached is None:
                 row = await self._ticket_row(ticket)
                 await row.click()
-                # The row identity is exact, but its detail panel updates
-                # asynchronously. Confirm the form itself before trusting any
-                # project fields; a non-empty Tên KH alone may be stale.
-                row_matches = await _row_matches_ticket(row, ticket)
-                details_match = (
-                    row_matches and await self._wait_for_ticket_detail(ticket)
-                )
+                details_match = await self._wait_for_ticket_detail(ticket)
                 customer_name = ""
                 subscriber_name = ""
                 notes = ""
@@ -1948,9 +1978,6 @@ class OneBSSClient:
                     # Project predicates must use values read from the verified
                     # selected form, never fall back to API/grid/pending data.
                     subscriber_name = await self._detail_value("Tên TB")
-                    # Some OneBSS forms leave customer name blank even though
-                    # the verified detail exposes it as Tên TB.
-                    customer_name = customer_name or subscriber_name
                     notes = await self._detail_value("Ghi chú")
                     labor_address = await self._detail_value("Địa chỉ LĐ")
                     connection_address = ticket.connection_address
@@ -2207,22 +2234,14 @@ class OneBSSClient:
                 await self.refresh_tickets()
                 grid = await self._main_grid()
                 await _set_grid_row_selection(grid, [])
-                row = await self._filter_main_grid_ticket(ticket)
+                await self._filter_main_grid_ticket(ticket)
                 detail_error = await self._activate_ticket_detail(ticket)
                 if detail_error:
                     raise AssignmentPopupError(
                         f"{detail_error} Đã dừng trước khi mở popup giao lại."
                     )
                 grid = await self._main_grid()
-                await _set_grid_row_selection(grid, [])
-                row = await self._ticket_row(ticket)
-                await _set_grid_row_selection(
-                    grid, [await _visible_grid_row_index(row)]
-                )
-                await self.page.wait_for_timeout(750)
-                await self.page.wait_for_function(
-                    "() => !document.querySelector('.overlay-common.show')"
-                )
+                await _set_grid_row_selection(grid, [ticket])
                 action = await _visible(
                     self.page.locator(
                         "#frmGiaoViecVIP .list-actions-top a", has_text="Giao việc"
@@ -2232,16 +2251,7 @@ class OneBSSClient:
                 dialog, _employee_grid = await _visible_employee_grid(
                     self.page, self.session.config.timeout_ms
                 )
-                selected_rows = dialog.locator(".e-grid").first.locator(
-                    ".e-gridcontent tr.e-row"
-                )
-                selected_text = " ".join(await selected_rows.all_inner_texts())
-                if ticket.transaction_id not in selected_text or (
-                    ticket.subscriber_id and ticket.subscriber_id not in selected_text
-                ):
-                    raise AssignmentPopupError(
-                        "Phiếu trong popup không khớp lệnh giao lại"
-                    )
+                await _verify_popup_tickets(dialog, [ticket])
 
                 assigned_grid = await _visible_assigned_grid(
                     dialog, self.session.config.timeout_ms
@@ -2312,6 +2322,7 @@ class OneBSSClient:
 
                 if not has_new:
                     dialog = await self._select_single_assignee(new_assignee)
+                    await _verify_popup_tickets(dialog, [ticket])
                     await self._save_and_send_sms(dialog)
 
                 # Treat reassignment as successful only when the live lower
@@ -2363,12 +2374,6 @@ class OneBSSClient:
         # for a moment. Never let that stale dialog cover the next batch.
         await _close_assignment_dialogs(self.page)
 
-        # OneBSS initializes the assignment date and details only after a row
-        # is activated. EJ2 Grid selection API then provides reliable batch
-        # checkbox state even when Syncfusion replaces the hidden inputs.
-        grid = await self._main_grid()
-        await _set_grid_row_selection(grid, [])
-
         first_ticket = assignments[0].ticket
         detail_error = await self._activate_ticket_detail(first_ticket)
         if detail_error:
@@ -2376,29 +2381,9 @@ class OneBSSClient:
                 f"{detail_error} Đã dừng trước khi mở popup giao việc."
             )
 
-        # Clicking the row loads its detail and may toggle selection. Clear
-        # that incidental state, then select exactly the requested batch.
         grid = await self._main_grid()
-        await _set_grid_row_selection(grid, [])
-        row_indexes = []
-        for assignment in assignments:
-            row = await self._ticket_row(assignment.ticket)
-            row_indexes.append(await _visible_grid_row_index(row))
-        await _set_grid_row_selection(grid, row_indexes)
-
-        # Refuse to click through an open filter/loading overlay. Clicking the
-        # action with force here could assign a stale or unintended selection.
-        # Row-selection updates create the loading overlay asynchronously, so
-        # give it time to appear before waiting for its removal.
-        await self.page.wait_for_timeout(750)
-        await self.page.wait_for_function(
-            """() => !Array.from(document.querySelectorAll(
-                '.overlay-common.show'
-              )).some(element => {
-                const style = getComputedStyle(element);
-                return style.display !== 'none' && style.visibility !== 'hidden';
-              })"""
-        )
+        tickets = [assignment.ticket for assignment in assignments]
+        await _set_grid_row_selection(grid, tickets)
 
         action = await _visible(
             self.page.locator("#frmGiaoViecVIP .list-actions-top a", has_text="Giao việc")
@@ -2412,19 +2397,7 @@ class OneBSSClient:
             raise AssignmentPopupError(
                 f"Popup Giao việc không tải được bảng nhân viên: {error}"
             ) from error
-        selected_rows = dialog.locator(".e-grid").first.locator(".e-gridcontent tr.e-row")
-        selected_texts = await selected_rows.all_inner_texts()
-        expected = {
-            (item.ticket.transaction_id, item.ticket.subscriber_id) for item in assignments
-        }
-        matched = {
-            pair for pair in expected
-            if any(pair[0] in text and pair[1] in text for text in selected_texts)
-        }
-        if len(selected_texts) != len(assignments) or matched != expected:
-            raise AssignmentPopupError(
-                "Danh sách phiếu trong popup không khớp lô dự kiến; đã hủy để tránh giao trùng"
-            )
+        await _verify_popup_tickets(dialog, tickets)
         employee_rows = employee_grid.locator(".e-gridcontent tr.e-row")
         # The dialog shell is displayed before its employee API/render is
         # complete. Do not treat that temporary empty grid as "not found".
@@ -2511,6 +2484,8 @@ class OneBSSClient:
         await _wait_for_assignment_ui_stable(
             self.page, self.session.config.timeout_ms
         )
+        dialog = await _visible_assignment_dialog(self.page, self.session.config.timeout_ms)
+        await _verify_popup_tickets(dialog, tickets)
         await _click_dialog_action(
             self.page, "Ghi lại", self.session.config.timeout_ms
         )

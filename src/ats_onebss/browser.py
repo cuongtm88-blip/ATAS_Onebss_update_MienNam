@@ -202,6 +202,10 @@ class TicketDetailNotLoadedError(RuntimeError):
     """OneBSS did not load the selected ticket's detail before assignment."""
 
 
+class TicketSelectionError(AssignmentPopupError):
+    """The grid could not safely map ticket rows to selection checkboxes."""
+
+
 def _sheet_subscriber_key(value: str) -> str:
     """Normalize Sheet text markers, including a lone apostrophe for blank ids."""
     cleaned = value.strip()
@@ -764,11 +768,26 @@ async def _set_grid_row_selection(grid: Locator, tickets: list[Ticket]) -> None:
         )
         snapshot = await _ticket_grid_snapshot(grid)
         states = {}
+        missing_identity = 0
+        ambiguous_checkbox = 0
+        duplicate_identity = 0
         for row in snapshot:
             identity = tuple(row["identity"]) if row["identity"] is not None else None
+            if identity is None:
+                missing_identity += 1
+            if row["checked"] is None:
+                ambiguous_checkbox += 1
+            if identity is not None and identity in states:
+                duplicate_identity += 1
             if identity is None or row["checked"] is None or identity in states:
-                raise AssignmentPopupError("Không xác định được checkbox tương ứng của các phiếu OneBSS")
+                continue
             states[identity] = row["checked"]
+        if missing_identity or ambiguous_checkbox or duplicate_identity:
+            raise TicketSelectionError(
+                "Không xác định được checkbox tương ứng của các phiếu OneBSS "
+                f"(thiếu mã dòng: {missing_identity}, checkbox mơ hồ: "
+                f"{ambiguous_checkbox}, mã phiếu trùng: {duplicate_identity})"
+            )
         if not expected.issubset(states):
             raise AssignmentPopupError(f"Không còn thấy phiếu cần giao: {sorted(expected - states.keys())}")
         checked = {identity for identity, selected in states.items() if selected}

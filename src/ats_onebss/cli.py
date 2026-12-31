@@ -27,6 +27,7 @@ from .browser import (
     MissingSheetTabError,
     OneBSSClient,
     TicketDetailNotLoadedError,
+    TicketSelectionError,
 )
 from .config import Config, load_config
 from .credentials import load_credentials
@@ -926,6 +927,29 @@ async def process_available(
             print(
                 f"Đưa phiếu {failed.ticket.key} vào Phiếu chưa giao vì "
                 "OneBSS chưa nạp chi tiết; tiếp tục các phiếu khác."
+            )
+            write_skipped(
+                config.preview_csv.with_name("preview_skipped.csv"),
+                [
+                    *skipped_all,
+                    *([] if read_size is not None else skipped),
+                    *detail_failures.values(),
+                ],
+            )
+            continue
+        except TicketSelectionError as error:
+            # Checkbox mapping fails before the assignment dialog is opened,
+            # so no ticket in this batch can have been saved to OneBSS.
+            ledger.discard_uncommitted(
+                [item.ledger_key or item.ticket.key for item in batch]
+            )
+            reason = f"Không thể giao phiếu: {error}"
+            for item in batch:
+                detail_failures[item.ticket.key] = (item.ticket, reason)
+                window_keys.discard(item.ticket.key)
+            print(
+                f"Đưa {len(batch)} phiếu vào Phiếu chưa giao vì không xác định "
+                "được checkbox; tiếp tục các phiếu khác."
             )
             write_skipped(
                 config.preview_csv.with_name("preview_skipped.csv"),

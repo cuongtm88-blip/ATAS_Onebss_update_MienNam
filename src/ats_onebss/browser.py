@@ -1846,7 +1846,17 @@ class OneBSSClient:
                     })""",
                 timeout=8_000,
             )
-            row = await self._ticket_row(ticket)
+            try:
+                row = await self._ticket_row(ticket)
+            except RuntimeError as error:
+                # An ambiguous or temporarily unresolvable grid row is a
+                # preflight failure. Let the caller record this ticket as
+                # skipped and continue with the rest of the batch instead of
+                # failing and rebuilding the same unassigned queue forever.
+                return (
+                    f"Không thể xác định dòng phiếu {ticket.key} trên bảng OneBSS: "
+                    f"{error}"
+                )
             cell = row.locator(
                 "td.e-rowcell:not(.e-gridchkbox):not(.column-check-selected)"
             ).first
